@@ -9,23 +9,23 @@ class ThmcNightTest {
 
     @Test fun dark_preview_is_night() {
         assertTrue(ThmcNight.isNight(0.10f))
-        assertTrue(ThmcNight.isNight(0.34f))
-        // Сумерки (0.35–0.48) теперь ВДВОРЬ ночи: единственный инструмент,
-        // реально давящий шум в этом свете — стек (√N), а не эвристики P0.
-        assertTrue(ThmcNight.isNight(0.36f))
-        assertTrue(ThmcNight.isNight(0.47f))
+        assertTrue(ThmcNight.isNight(0.16f))
+        assertTrue(ThmcNight.isNight(0.19f))
+        // Магазин/комната (0.25–0.45) — это НЕ ночь: серия там только мешала,
+        // пользователь ждал секунды и получал кадр не лучше стока.
+        assertFalse(ThmcNight.isNight(0.25f))
+        assertFalse(ThmcNight.isNight(0.34f))
+        assertFalse(ThmcNight.isNight(0.47f))
         assertFalse(ThmcNight.isNight(0.50f))
-        assertFalse(ThmcNight.isNight(0.60f))
         assertFalse(ThmcNight.isNight(-1f)) // неизвестно — не ночь
         assertFalse(ThmcNight.isNight(0.0f))
     }
 
-    @Test fun darker_scene_means_more_frames_capped_at_5() {
-        // 6→5 на самом дне: шум растёт на √(5/6)=9%, ожидание падает на ~0.6с.
-        assertEquals(5, ThmcNight.planNight(0.05f).frames)
-        assertEquals(4, ThmcNight.planNight(0.15f).frames)
-        assertEquals(3, ThmcNight.planNight(0.30f).frames)
-        // Сумеречный ти́р: 3 кадра — √3 шума без долгой стойки.
+    @Test fun darker_scene_means_more_frames_capped_at_4() {
+        // Максимум 4 кадра: серия не должна превращаться в «держите 5 секунд».
+        assertEquals(4, ThmcNight.planNight(0.05f).frames)
+        assertEquals(3, ThmcNight.planNight(0.15f).frames)
+        assertEquals(3, ThmcNight.planNight(0.19f).frames)
         assertEquals(3, ThmcNight.planNight(0.40f).frames)
     }
 

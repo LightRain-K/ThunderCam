@@ -36,19 +36,32 @@ object ThmcNight {
      * Guards на месте: firstL>0.55 → одиночный, QC по годным кадрам, adaptiveFrames
      * по тряске, отстой гиро. Глубокая ночь ниже 0.35 — как жила.
      */
-    const val NIGHT_PREVIEW_L = 0.48f
+    // 0.48 → 0.20: в магазине/комнате превью 0.3–0.45, и серия включалась на
+    // обычном свете — человек ждал секунды и получал кадр не лучше стока.
+    // Ночная серия теперь только для реальной темноты, остальное — одиночный.
+    const val NIGHT_PREVIEW_L = 0.20f
 
     /** Рабочая сторона стека: как HDR (память бюджетника). */
     const val NIGHT_WORK_SIDE = 2048
 
     private val running = AtomicBoolean(false)
     private val cancelled = AtomicBoolean(false)
+    // Идёт именно НАБОР кадров (не обработка): повторный тап по затвору
+    // должен прервать ожидание, а не отменить уже готовый результат.
+    @Volatile private var capturing = false
     // Capture-пул общий (см. ThmcHdr): серии не ждут чужой мерж.
 
     fun isRunning(): Boolean = running.get()
 
     fun cancel(): Boolean {
         if (!running.get()) return false
+        cancelled.set(true)
+        return true
+    }
+
+    /** Прервать только набор кадров (обработку не трогаем). true = прервали. */
+    fun cancelIfCapturing(): Boolean {
+        if (!running.get() || !capturing) return false
         cancelled.set(true)
         return true
     }
@@ -76,15 +89,14 @@ object ThmcNight {
 
     /**
      * План серии: темнее → больше кадров (√N давит шум). Кап — профилем тира. Чистый.
-     * 6→5 на самом дне: √(5/6) = 1.09 по шуму (глазом не отличить), зато −1 кадр
-     * ≈ −0.6с ожидания. Остальное добивают стек-шумодав и перенос деталей 12 Мп.
+     * Максимум 3 кадра (4 в полной темноте): серия не должна превращаться в
+     * «держите телефон 5 секунд». √3 уже даёт −42% шума, остальное — шумодав.
      */
-    fun planNight(previewL: Float, maxFrames: Int = 5): Plan {
+    fun planNight(previewL: Float, maxFrames: Int = 4): Plan {
         val n = when {
-            previewL < 0.12f -> 5
-            previewL < 0.22f -> 4
-            previewL < 0.35f -> 3
-            else -> 3 // сумерки: 3 кадра = √3 шума за ~1с, больше — ждём тряску
+            previewL < 0.08f -> 4
+            previewL < 0.14f -> 3
+            else -> 3
         }
         return Plan(n.coerceAtMost(maxFrames.coerceAtLeast(2)))
     }
@@ -117,6 +129,7 @@ object ThmcNight {
     }
 
     private fun finish(imageCapturer: ImageCapturer, restore: () -> Unit) {
+        capturing = false
         try { restore() } catch (_: Throwable) {}
         try { ThmcGyro.stop() } catch (_: Throwable) {}
         try {
@@ -208,6 +221,7 @@ object ThmcNight {
             // Декод «на лету»: кадр расшифровывается, пока HAL снимает следующий.
             val burst = ThmcBurst(nightSide)
             val collected = mutableListOf<ByteArray>()
+            capturing = true
             for (idx in 0 until plan.frames) {
                 if (cancelled.get()) {
                     Log.i(TAG, "night cancelled")
@@ -239,6 +253,7 @@ object ThmcNight {
                     Log.w(TAG, "night frame $idx failed", t)
                 }
             }
+            capturing = false
             if (collected.size < 2) throw Exception("night short: ${collected.size}")
             processAndSave(imageCapturer, camera, burst, collected, quality, seq, seriesStart)
             finish(imageCapturer, restore)
@@ -384,6 +399,27 @@ object ThmcNight {
             // Кропы алайнмента — view на пиксели рабочих кадров: в пул их отдавать
             // нельзя (не конфигурируются под inBitmap), только снять ссылку.
             for (b in aligned) if (b !== merged && b !in bmps) ThmcBitmaps.recycleQuietly(b)
+            // Гард «стек не должен быть хуже опоры»: промах равнения/гостинг на
+            // движущейся сцене иногда даёт кашу. Если резкость стека заметно ниже
+            // резчайшего кадра (порог консервативный — шум завышает лапласиан),
+            // честно сохраняем одиночный кадр, а не «что-то непонятное».
+            try {
+                val refScore = sharpScore(sharp)
+                val mergedScore = sharpScore(merged)
+                if (refScore > 1.0 && mergedScore < refScore * 0.6) {
+                    Log.w(TAG, "merge worse than ref (%.2f < %.2f), single".format(mergedScore, refScore))
+                    val single = sharp.copy(Bitmap.Config.ARGB_8888, false) ?: sharp
+                    ThmcBitmaps.recycleQuietly(merged)
+                    freeWorkFrames(single)
+                    saveWithP0(
+                        imageCapturer, single, frames[frames.size / 2], quality, seq,
+                        detailBase = detailBase, detailCrop = detailCrop,
+                        workW = workW, workH = workH, noise = noiseNight
+                    )
+                    toast(imageCapturer, "Ночь ${elapsedSec(tAll)}с: стек не вышел, одиночный")
+                    return
+                }
+            } catch (_: Throwable) {}
             freeWorkFrames()
             progress(imageCapturer, "Ночь P0")
             val tP0s = System.nanoTime()

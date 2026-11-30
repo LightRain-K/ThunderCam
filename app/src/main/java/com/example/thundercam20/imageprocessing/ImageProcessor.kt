@@ -170,6 +170,19 @@ class ImageProcessor {
                 } else adaptiveBase.toneStrength
             )
         }
+        // НОЧЬ: не лифтим тени. Лифт на ночном кадре умножает шум — именно из-за
+        // него ночь выглядела хуже стока. Держим яркость, которую дал HAL:
+        // лёгкий контраст, нейтральный цвет, чистоту даёт шумодав.
+        if (meanL < 0.30f && !paperLike) {
+            // Стек (ночь вручную) — шум уже подавлен √N, лифт допустим умеренный;
+            // одиночный ночной кадр — почти без лифта, иначе «хуже стока».
+            val toneCap = if (adaptiveBase.stacked) 0.45f else 0.12f
+            adaptiveBase = adaptiveBase.copy(
+                toneStrength = minOf(adaptiveBase.toneStrength, toneCap),
+                contrastFactor = 1f + (adaptiveBase.contrastFactor - 1f) * 0.6f,
+                saturationFactor = minOf(adaptiveBase.saturationFactor, if (adaptiveBase.stacked) 1.15f else 1.05f)
+            )
+        }
         var out = bitmap
         // Порядок HDR+-стиля: ШУМОДАВ ДО ТОНА. Раньше лифт шёл первым и усиливал
         // зерно ×1.3–1.6, а шумодав потом воевал с уже поднятым — отсюда «грязь»

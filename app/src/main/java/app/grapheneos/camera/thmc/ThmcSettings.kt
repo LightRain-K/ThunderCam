@@ -75,7 +75,7 @@ class ThmcSettings(private val store: KvStore) {
         const val SR_BLEND = 70
         const val CLOUD_URL = ""
         const val CLOUD_AUTO = false
-        const val NIGHT_AUTO = true
+        const val NIGHT_AUTO = false
         const val BENCH_TIER = "auto"
         const val BENCH_DONE = false
         const val BENCH_SCORE = 0f
@@ -95,9 +95,9 @@ class ThmcSettings(private val store: KvStore) {
                 store.putBoolean(Keys.AUTO_SCENE, false)
             } else {
                 store.putBoolean(Keys.P0, true)
-                store.putBoolean(Keys.NIGHT_AUTO, true)
                 store.putBoolean(Keys.AUTO_SCENE, true)
-                // HDR оставляем как был (по дефолту выкл — дневной fixed-burst включается отдельно).
+                // Ночную серию НЕ включаем: это отдельный осознанный выбор.
+                // HDR оставляем как был (по дефолту выкл).
             }
         }
 

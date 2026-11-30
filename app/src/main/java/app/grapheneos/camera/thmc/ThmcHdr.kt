@@ -47,6 +47,8 @@ object ThmcHdr {
 
     private val running = AtomicBoolean(false)
     private val cancelled = AtomicBoolean(false)
+    // Идёт набор брекета (не обработка): повторный тап прерывает ожидание.
+    @Volatile private var capturing = false
     // Capture-пул общий (2 потока): следующая серия может снимать пока предыдущая
     // считается в process-пуле. Было: свой single — кадры ждали мерж.
 
@@ -55,6 +57,13 @@ object ThmcHdr {
     /** Отмена серии пользователем (повторный тап). true = отмена принята. */
     fun cancel(): Boolean {
         if (!running.get()) return false
+        cancelled.set(true)
+        return true
+    }
+
+    /** Прервать только набор кадров (обработку не трогаем). true = прервали. */
+    fun cancelIfCapturing(): Boolean {
+        if (!running.get() || !capturing) return false
         cancelled.set(true)
         return true
     }
@@ -88,6 +97,7 @@ object ThmcHdr {
     }
 
     private fun finish(imageCapturer: ImageCapturer, restore: () -> Unit) {
+        capturing = false
         try { restore() } catch (_: Throwable) {}
         try {
             imageCapturer.mActivity.runOnUiThread {
@@ -213,6 +223,7 @@ object ThmcHdr {
             val workSide = hdrSide(imageCapturer)
             val burst = ThmcBurst(workSide)
             val total = brackets.size
+            capturing = true
             for ((idx, b) in brackets.withIndex()) {
                 if (cancelled.get()) {
                     Log.i(TAG, "hdr cancelled by user")
@@ -254,6 +265,7 @@ object ThmcHdr {
                     break
                 }
             }
+            capturing = false
             if (collected.size < 2) throw Exception("hdr short: ${collected.size}")
             processAndSave(imageCapturer, camera, burst, collected, quality, seq, fixedBurst, seriesStart)
             finish(imageCapturer, restore)

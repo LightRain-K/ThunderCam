@@ -1095,6 +1095,16 @@ class CamConfig(private val mActivity: MainActivity) {
 
         migrateFromLegacyPhotoQuality()
 
+        // v2: ночная серия больше не включается автоматически. Если она была
+        // включена у существующих установок — выключаем ОДИН раз, иначе
+        // обновление ничего не изменит (pref уже true).
+        if (!commonPref.contains("thmc_night_default_v2")) {
+            editor.putBoolean(
+                app.grapheneos.camera.thmc.ThmcSettings.Keys.NIGHT_AUTO, false
+            )
+            editor.putBoolean("thmc_night_default_v2", true)
+        }
+
         if (!commonPref.contains(SettingValues.Key.INCLUDE_AUDIO)) {
             editor.putBoolean(
                 SettingValues.Key.INCLUDE_AUDIO,

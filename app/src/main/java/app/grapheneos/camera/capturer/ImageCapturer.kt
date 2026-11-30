@@ -134,6 +134,11 @@ class ImageCapturer(val mActivity: MainActivity) {
             return
         }
 
+        // Повторный тап во время набора серии = «не хочу ждать»: прерываем
+        // набор и снимаем обычный одиночный кадр сразу, без второй серии.
+        try { app.grapheneos.camera.thmc.ThmcNight.cancelIfCapturing() } catch (_: Throwable) {}
+        try { app.grapheneos.camera.thmc.ThmcHdr.cancelIfCapturing() } catch (_: Throwable) {}
+
         // ThunderCam гейт серий по зуму: на большом зуме сдвиг от дрожи больше окна
         // поиска — кадры не сводятся. Потолок зависит от телефона (OIS 12×, иначе 6×).
         // Запрет = честный одиночный с тостом, а не каша из мержа.

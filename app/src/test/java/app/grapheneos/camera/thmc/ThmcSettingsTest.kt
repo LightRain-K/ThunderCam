@@ -32,7 +32,9 @@ class ThmcSettingsTest {
         assertFalse(s.srPowerful)
         assertEquals("", s.cloudUrl)
         assertFalse(s.cloudAuto)
-        assertTrue(s.nightAuto)
+        // Ночная серия по умолчанию выключена: для обычного пользователя это
+        // «держите телефон N секунд», и на свету она только мешала.
+        assertFalse(s.nightAuto)
         assertEquals("auto", s.benchTier)
         assertFalse(s.benchDone)
         assertEquals(0f, s.benchScore)
