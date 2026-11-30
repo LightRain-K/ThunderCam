@@ -198,7 +198,11 @@ class ImageProcessor {
         val isStrong = when (adaptiveBase.denoiseMode) {
             0 -> false
             2 -> (meanL < 0.38f || darkScene) && noisyAssume && !paperLike
-            else -> strongNeed
+            // Ночной ОДИНОЧНЫЙ кадр по умолчанию чистим ЛЁГКИМ шумодавом:
+            // сильный на 12 Мп ночью даёт «пластилин», который хуже стока.
+            // Сильный — только если юзер явно выкрутил шумодав в «Макс» (mode 2).
+            // Стек (ночь вручную) остаётся сильным: шум уже подавлен √N.
+            else -> if (!adaptiveBase.stacked && meanL < 0.30f) false else strongNeed
         }
         val isLight = adaptiveBase.denoiseMode != 0 && !isStrong && noisyAssume && !paperLike
         var recipe = if (adaptiveBase.denoiseMode == 0) "dn0" else "clean"
@@ -322,8 +326,12 @@ class ImageProcessor {
             try {
                 // Порог 9 отсекает зерно; на 1600+ ISO зерно крупнее порога —
                 // задирать 12, иначе crisp возвращает то, что шумодав подавил.
-                val crispThr = if (isoBand >= 1) 12.0 else 9.0
-                val c = sharpener.unsharpFast(out, radius = 0.8f, amount = 0.45f, threshold = crispThr)
+                // Ночной одиночный кадр: совсем мягко (0.22/16), иначе
+                // возвращаем зерно и получаем «хуже стока».
+                val isDarkSingle = meanL < 0.30f && !adaptiveBase.stacked
+                val crispThr = if (isDarkSingle) 16.0 else if (isoBand >= 1) 12.0 else 9.0
+                val crispAmt = if (isDarkSingle) 0.22f else 0.45f
+                val c = sharpener.unsharpFast(out, radius = 0.8f, amount = crispAmt, threshold = crispThr)
                 if (c !== out) { try { out.recycle() } catch (_: Exception) {} }
                 out = c
                 crisp = true
