@@ -1133,6 +1133,13 @@ open class MainActivity : AppCompatActivity(),
                 )
             } catch (_: Throwable) {}
         }
+        // Долгий тап — диагностика: реально применяемый сдвиг и фокусное.
+        binding.thmcStabToggle.setOnLongClickListener {
+            try {
+                showMessage(app.grapheneos.camera.thmc.ThmcPreviewStab.debugInfo())
+            } catch (_: Throwable) {}
+            true
+        }
         applyThmcPreviewStab()
         // Вход во все настройки один — шестерёнка → быстрый диалог → кнопка «Все настройки».
 

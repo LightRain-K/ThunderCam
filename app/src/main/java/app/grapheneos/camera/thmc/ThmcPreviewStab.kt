@@ -28,9 +28,9 @@ import androidx.camera.core.Camera
  */
 object ThmcPreviewStab {
     private const val MARGIN = 0.14f          // запас на сдвиг: 14% кадра
-    private const val TAU = 0.6f              // high-pass: убираем медленный дрейф
+    private const val TAU = 0.45f             // high-pass: убираем медленный дрейф
     private const val MAX_SHIFT_FRAC = 0.6f   // не больше 60% запаса
-    private const val GAIN = 1.35f            // чуть перекомпенсируем — эффект заметнее
+    private const val GAIN = 1.6f             // чуть перекомпенсируем — эффект заметнее
 
     // Знак «экран против движения сцены». Если на устройстве окажется наоборот —
     // картинка будет усиливать тряску: тогда поставить +1.
@@ -48,6 +48,14 @@ object ThmcPreviewStab {
     private var pitch = 0f
     private var slowYaw = 0f
     private var slowPitch = 0f
+    // Для диагностики (долгий тап по кнопке): что реально применяется.
+    @Volatile private var dbgDx = 0f
+    @Volatile private var dbgDy = 0f
+    @Volatile private var dbgFocal = 0f
+    @Volatile private var dbgFrames = 0
+
+    fun debugInfo(): String =
+        "dx=%.1f dy=%.1f focal=%.0f ticks=%d".format(dbgDx, dbgDy, dbgFocal, dbgFrames)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -127,5 +135,6 @@ object ThmcPreviewStab {
         dy = dy.coerceIn(-maxShift, maxShift)
         v.translationX = dx
         v.translationY = dy
+        dbgDx = dx; dbgDy = dy; dbgFocal = focal; dbgFrames++
     }
 }
