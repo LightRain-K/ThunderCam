@@ -77,11 +77,27 @@ object ThmcGyro {
             }
             magnitudeDegPerSec = 0f
             eventsSeen = 0
-            listening = sm.registerListener(
-                listener, gyro, SensorManager.SENSOR_DELAY_FASTEST, Handler(Looper.getMainLooper())
-            )
+            try {
+                listening = sm.registerListener(
+                    listener, gyro, SensorManager.SENSOR_DELAY_FASTEST, Handler(Looper.getMainLooper())
+                )
+            } catch (se: SecurityException) {
+                // Нет HIGH_SAMPLING_RATE_SENSORS (старый манифест/кастомная сборка):
+                // FASTEST запрещён — падаем на игровой темп 50 Гц, он не требует разрешения.
+                Log.w(TAG, "FASTEST denied, fallback GAME", se)
+                listening = sm.registerListener(
+                    listener, gyro, SensorManager.SENSOR_DELAY_GAME, Handler(Looper.getMainLooper())
+                )
+            }
             sensorManager = sm
-            if (!listening) Log.w(TAG, "register failed, gate open")
+            if (!listening) {
+                // Часть Samsung-прошивок отказывает в FASTEST+Handler: повторяем
+                // без хендлера (колбэки тогда на лупере зарегистрировавшего потока —
+                // start() зовётся с main, это ок).
+                Log.w(TAG, "register failed, retry without handler")
+                listening = sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_FASTEST)
+            }
+            try { Log.i(TAG, "gyro start listening=$listening sensor=${gyro.name}") } catch (_: Throwable) {}
             listening
         } catch (t: Throwable) {
             Log.w(TAG, "start failed, gate open", t)
@@ -136,6 +152,10 @@ object ThmcGyro {
     /** Последние подписанные угловые скорости (rad/s): x — pitch, y — yaw. */
     fun latestRates(): Pair<Float, Float> = lastWx to lastWy
 
+    /** Диагностика подписки: listening/eventsSeen для стабилизации превью. */
+    fun debugState(): String =
+        "gyroOn=${if (listening) 1 else 0} gyroEv=$eventsSeen mag=%.1f".format(magnitudeDegPerSec)
+
     /**
      * Подписанный поворот между моментами: (yaw, pitch) в радианах, как их видит
      * датчик. Знак осей телефона vs кадра не фиксирован (зависит от ориентации
@@ -178,6 +198,40 @@ object ThmcGyro {
             prevT = t; prevX = x.toDouble(); prevY = y.toDouble()
         }
         return acc
+    }
+
+    /**
+     * Траектория поворота (рад) на [t0,t1]: кумулятивные точки (x,y) интеграла
+     * wx/wy по сэмплам буфера. Нужна PSF-ядру смаза за экспозицию: путь в px =
+     * точка * focalPx. Знак осей как у rotationBetween (телефон vs кадр не
+     * фиксирован) — для прямого смаза форма ядра от общего знака не zależy.
+     * Пустой список = данных нет.
+     */
+    fun pathBetween(t0Ns: Long, t1Ns: Long): List<Pair<Double, Double>> {
+        if (t1Ns <= t0Ns) return emptyList()
+        val snap = synchronized(buf) { buf.toList() }
+        if (snap.size < 2) return emptyList()
+        val out = ArrayList<Pair<Double, Double>>()
+        var ax = 0.0; var ay = 0.0
+        var prevT = maxOf(snap[0].first, t0Ns)
+        var prevX = snap[0].second.toDouble()
+        var prevY = snap[0].third.toDouble()
+        out.add(0.0 to 0.0)
+        for (i in 1 until snap.size) {
+            val (t, x, y) = snap[i]
+            if (t <= t0Ns) {
+                prevT = t; prevX = x.toDouble(); prevY = y.toDouble()
+                continue
+            }
+            if (prevT >= t1Ns) break
+            val te = minOf(t, t1Ns)
+            val dt = ((te - maxOf(prevT, t0Ns)) / 1_000_000_000.0).coerceAtLeast(0.0)
+            ax += (prevX + x) * 0.5 * dt
+            ay += (prevY + y) * 0.5 * dt
+            out.add(ax to ay)
+            prevT = t; prevX = x.toDouble(); prevY = y.toDouble()
+        }
+        return out
     }
 
     /**

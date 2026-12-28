@@ -2,6 +2,7 @@ package com.example.thundercam20.imageprocessing
 
 import android.graphics.Bitmap
 import com.example.thundercam20.analysis.SceneAnalyzer
+import kotlin.math.abs
 
 /**
  * Главный процессор — P0 цепочка TECNO -> Canon (робастный ТЗ).
@@ -123,6 +124,18 @@ class ImageProcessor {
         val measClean = measNoise >= 0.0 && measNoise < 2.2 && meanL >= 0.18f
         val noisyAssume = if (measClean) false else analysis.hasHighNoise || measNoisy ||
             (twilit && iso >= 640) || (iso == 0 && meanL < 0.50f && measNoise < 0)
+        // Чистый дневной кадр (σ измерена и мала): HAL-картинка уже хороша,
+        // «рестор» Tecno→Canon (sat 1.4 / warmth 0.9) на Samsung даёт оранжевую
+        // вуаль: замер день-индор R−G=29 против стоковых 17. Душим оба параметра
+        // только когда σ честно мала — шумные кадры ниже обрабатываются как раньше.
+        val cleanDay = !noisyAssume && measNoise >= 0.0 && measNoise < 3.0 &&
+            meanL >= 0.30f && !paperLike && !adaptiveBase.stacked
+        if (cleanDay) {
+            adaptiveBase = adaptiveBase.copy(
+                saturationFactor = minOf(adaptiveBase.saturationFactor, 1.18f),
+                warmth = minOf(adaptiveBase.warmth, 0.45f)
+            )
+        }
         if (paperLike) {
             adaptiveBase = adaptiveBase.copy(
                 contrastFactor = 1f + (adaptiveBase.contrastFactor - 1f) * 0.35f,
@@ -266,6 +279,19 @@ class ImageProcessor {
             if (w !== out) { try { out.recycle() } catch (_: Exception) {} }
             out = w
         }
+        // Дневной индор: HAL-AWB на Samsung тёплый, сток дополнительно холодит
+        // сцену. Мягкий gray-world (0.6) только на чистом DAY_INDOOR — красный
+        // гард AutoWb не роняет доминантный красный ниже 0.95. Остальные сцены
+        // не трогаем: закат/еда — цвет там замысел, а не ошибка WB.
+        if (cleanDay && scene.scene == SceneAnalyzer.Scene.DAY_INDOOR && out.isMutable) {
+            try {
+                val gains = AutoWb.estimate(out, 0.6f)
+                if (abs(gains.r - 1f) > 0.01f || abs(gains.b - 1f) > 0.01f) {
+                    applyChannelGains(out, gains.r, 1f, gains.b)
+                    recipe += "+awb"
+                }
+            } catch (_: Throwable) {}
+        }
         // Kotlin-путь мог отработать in-place: свой temp не утек, чужое не тронуто
         if (ownedTemp != null && ownedTemp !== out) { try { ownedTemp?.recycle() } catch (_: Exception) {} }
         ownedTemp = null
@@ -311,15 +337,15 @@ class ImageProcessor {
         // Локальный контраст ±24 по low-freq (тот же инструмент, что в Lite)
         // даёт объём и не поднимает зерно — стадия идёт только на измеренно
         // чистых кадрах (measNoise < 3, включая «не измерено днём»).
-        if (!noisyAssume && measNoise < 3.0 && meanL > 0.45f && !paperLike &&
+        if (!noisyAssume && measNoise < 3.0 && meanL > 0.32f && !paperLike &&
             adaptiveBase.contrastFactor > 1f && out.isMutable) {
             try {
-                P0Lite.localContrast(out, 0.18f)
+                P0Lite.localContrast(out, 0.22f)
                 // HAL шарпит ДО нас, а мы декодим и перекодируем JPEG — без
-                // микроконтраста кадр выходит мыльнее стока (полевая жалоба).
-                // Порог 10 и amount 0.22: ореол-кайма на кромках в фокусе
-                // (было 0.30/6 — «серая фигня» на контурах объектов).
-                val sh = sharpener.unsharpFast(out, radius = 0.8f, amount = 0.22f, threshold = 10.0)
+                // микроконтраста кадр выходит мыльнее стока (полевая жалоба,
+                // замер: sharpMed 3.44 против стоковых 4.11 при том же σ=2).
+                // Порог 8 и amount 0.30: прежние 0.22/10 на σ<3 зерна не поднимают.
+                val sh = sharpener.unsharpFast(out, radius = 0.8f, amount = 0.40f, threshold = 8.0)
                 if (sh !== out) {
                     if (out !== bitmap) try { out.recycle() } catch (_: Exception) {}
                     out = sh
@@ -367,6 +393,21 @@ class ImageProcessor {
         val sceneName = if (scenePresetId != null) "${scene.scene.name}/${scenePresetId}" else scene.scene.name
         try { app.grapheneos.camera.thmc.ThmcTrackState.lastRecipe = "$sceneName $recipe".trim() } catch (_: Throwable) {}
         return ProcessedImage(out, analysis, sceneName, recipe)
+    }
+
+    /** Умножение каналов in-place через OpenCV (RGBA Scalar). Тихий no-op при недоступности. */
+    private fun applyChannelGains(bmp: Bitmap, rG: Float, gG: Float, bG: Float) {
+        try { com.example.thundercam20.utils.OpencvManager.init() } catch (_: Throwable) {}
+        if (!com.example.thundercam20.utils.OpencvManager.available || bmp.config != Bitmap.Config.ARGB_8888) return
+        val mat = org.opencv.core.Mat()
+        org.opencv.android.Utils.bitmapToMat(bmp, mat)
+        try {
+            val gains = org.opencv.core.Scalar(rG.toDouble(), gG.toDouble(), bG.toDouble(), 1.0)
+            org.opencv.core.Core.multiply(mat, gains, mat)
+            org.opencv.android.Utils.matToBitmap(mat, bmp)
+        } finally {
+            mat.release()
+        }
     }
 
     /**

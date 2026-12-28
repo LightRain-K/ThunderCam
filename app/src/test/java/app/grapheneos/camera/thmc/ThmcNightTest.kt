@@ -21,12 +21,12 @@ class ThmcNightTest {
         assertFalse(ThmcNight.isNight(0.0f))
     }
 
-    @Test fun darker_scene_means_more_frames_capped_at_4() {
-        // Максимум 4 кадра: серия не должна превращаться в «держите 5 секунд».
-        assertEquals(4, ThmcNight.planNight(0.05f).frames)
-        assertEquals(3, ThmcNight.planNight(0.15f).frames)
-        assertEquals(3, ThmcNight.planNight(0.19f).frames)
-        assertEquals(3, ThmcNight.planNight(0.40f).frames)
+    @Test fun darker_scene_means_more_frames_capped_at_6() {
+        // Бурст 4–6 коротких кадров (150мс): сумма света как раньше, смаз меньше.
+        assertEquals(6, ThmcNight.planNight(0.05f).frames)
+        assertEquals(5, ThmcNight.planNight(0.11f).frames)
+        assertEquals(4, ThmcNight.planNight(0.15f).frames)
+        assertEquals(4, ThmcNight.planNight(0.19f).frames)
     }
 
     @Test fun median_of_window() {

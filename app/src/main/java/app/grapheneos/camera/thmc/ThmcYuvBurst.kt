@@ -238,20 +238,18 @@ object ThmcYuvBurst {
             try { images.poll(300, TimeUnit.MILLISECONDS)?.close() } catch (_: Throwable) {}
             imgTimes.poll(50, TimeUnit.MILLISECONDS)
 
-            // Ручная экспозиция под цель 240мс: сток на S25U ночью даёт
-            // 0.12с @ ISO3200 одним кадром + HAL-фьюжн нескольких; у нас
-            // замер AE (39мс@5715) сохраняет ту же яркость метра, но тени
-            // остаются на ~1EV темнее стока. ISO капим на 3200 (меньше шума),
-            // недобор добрасываем временем (до 400мс).
+            // Ручная экспозиция под цель 150мс на кадр: бурст теперь 4–6 кадров,
+            // суммарный свет тот же, что у 3x240мс, а смаз на кадр меньше.
+            // ISO капим на 3200, недобор — временем до 300мс.
             var manualExpNs = 0L
             var manualIso = 0
             if (meterExpNs > 0L && meterIso > 0) {
-                val targetNs = 240_000_000L
+                val targetNs = 150_000_000L
                 val needIso = meterIso.toDouble() * meterExpNs.toDouble() / targetNs.toDouble()
                 manualIso = needIso.toInt().coerceIn(100, 3200)
                 manualExpNs = if (needIso > 3200.0) {
                     (meterIso.toDouble() * meterExpNs.toDouble() / 3200.0)
-                        .toLong().coerceIn(targetNs, 400_000_000L)
+                        .toLong().coerceIn(targetNs, 300_000_000L)
                 } else targetNs
                 Log.i(TAG, "manual exp=${manualExpNs / 1_000_000}ms iso=$manualIso (meter ${meterExpNs / 1_000_000}ms@$meterIso)")
             }

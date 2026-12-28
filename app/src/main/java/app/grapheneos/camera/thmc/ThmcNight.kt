@@ -13,6 +13,8 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.min
 
 /**
  * ThunderCam ночь V1: серия ОДИНАКОВЫХ коротких недоэкспонированных кадров
@@ -79,9 +81,18 @@ object ThmcNight {
         if (previewL < 0.12f) return true
         val med = ThmcTrackState.medianPreviewL()
         if (med < 0f) return true // мало истории (старт) — доверяем кадру
-        if (med > NIGHT_PREVIEW_L) return false // окно светлое — сэмпл протух
-        if (ThmcTrackState.sceneChanged()) return false // сцена скачет — одиночным, без размазни
-        return true
+        // Раньше здесь был sceneChanged-гейт: он блокировал серию почти всегда,
+        // потому что при наведении на тёмную сцену spread яркости > 0.12 —
+        // и пользователь жаловался «ночь сама не запускается». Медианы достаточно:
+        // светлое окно (магазин) она отсекает надёжно.
+        val ok = med <= NIGHT_PREVIEW_L
+        try {
+            android.util.Log.i(
+                TAG,
+                "shouldRunNight previewL=$previewL med=$med -> $ok"
+            )
+        } catch (_: Throwable) {}
+        return ok
     }
 
     /** План серии: темнее → больше кадров (√N давит шум). Кап — профилем тира. Чистый. */
@@ -89,14 +100,14 @@ object ThmcNight {
 
     /**
      * План серии: темнее → больше кадров (√N давит шум). Кап — профилем тира. Чистый.
-     * Максимум 3 кадра (4 в полной темноте): серия не должна превращаться в
-     * «держите телефон 5 секунд». √3 уже даёт −42% шума, остальное — шумодав.
+     * Бурст 4–6 кадров: каждый короче (120–160мс), сумма света та же, а смаз
+     * и шум меньше, чем у 3 длинных. Остальное — шумодав и перенос деталей.
      */
-    fun planNight(previewL: Float, maxFrames: Int = 4): Plan {
+    fun planNight(previewL: Float, maxFrames: Int = 6): Plan {
         val n = when {
-            previewL < 0.08f -> 4
-            previewL < 0.14f -> 3
-            else -> 3
+            previewL < 0.08f -> 6
+            previewL < 0.14f -> 5
+            else -> 4
         }
         return Plan(n.coerceAtMost(maxFrames.coerceAtLeast(2)))
     }
@@ -337,6 +348,74 @@ object ThmcNight {
         }
     }
 
+    /**
+     * Локальный подъём: карта усиления по тайлам 8x6 (mean яркости даунскейла),
+     * gain = (target/mean)^0.3, только вверх (1..1.9). Билинейная интерполяция
+     * карты на каждый пиксель, RGB умножается пропорционально (цвет не ломаем).
+     */
+    private fun localToneLift(bmp: Bitmap) {
+        if (!bmp.isMutable) return
+        val w = bmp.width; val h = bmp.height
+        if (w < 64 || h < 64) return
+        val tw = 8; val th = 6
+        val sw = 192; val sh = 144
+        val small = Bitmap.createScaledBitmap(bmp, sw, sh, true)
+        val spx = IntArray(sw * sh)
+        small.getPixels(spx, 0, sw, 0, 0, sw, sh)
+        try { small.recycle() } catch (_: Throwable) {}
+        val gains = FloatArray(tw * th)
+        val target = 92.0
+        for (ty in 0 until th) {
+            for (tx in 0 until tw) {
+                var sum = 0L; var cnt = 0
+                val x0 = tx * sw / tw; val x1 = (tx + 1) * sw / tw
+                val y0 = ty * sh / th; val y1 = (ty + 1) * sh / th
+                for (yy in y0 until y1) for (xx in x0 until x1) {
+                    val p = spx[yy * sw + xx]
+                    sum += (((p shr 16) and 255) * 299 + ((p shr 8) and 255) * 587 + (p and 255) * 114) / 1000
+                    cnt++
+                }
+                val mean = if (cnt > 0) sum.toDouble() / cnt else target
+                gains[ty * tw + tx] = if (mean < target && mean > 0.5) {
+                    Math.pow(target / mean, 0.30).coerceIn(1.0, 1.9).toFloat()
+                } else 1f
+            }
+        }
+        fun gainAt(x: Int, y: Int): Float {
+            val gx = (x.toFloat() / w) * (tw - 1)
+            val gy = (y.toFloat() / h) * (th - 1)
+            val x0 = gx.toInt().coerceIn(0, tw - 2)
+            val y0 = gy.toInt().coerceIn(0, th - 2)
+            val fx = (gx - x0).coerceIn(0f, 1f)
+            val fy = (gy - y0).coerceIn(0f, 1f)
+            val g00 = gains[y0 * tw + x0]; val g10 = gains[y0 * tw + x0 + 1]
+            val g01 = gains[(y0 + 1) * tw + x0]; val g11 = gains[(y0 + 1) * tw + x0 + 1]
+            return (g00 * (1 - fx) + g10 * fx) * (1 - fy) + (g01 * (1 - fx) + g11 * fx) * fy
+        }
+        val band = 128
+        val px = IntArray(w * band)
+        var y = 0
+        while (y < h) {
+            val hh = minOf(band, h - y)
+            bmp.getPixels(px, 0, w, 0, y, w, hh)
+            for (row in 0 until hh) {
+                val yy = y + row
+                val base = row * w
+                for (x in 0 until w) {
+                    val g = gainAt(x, yy)
+                    if (abs(g - 1f) < 0.01f) continue
+                    val p = px[base + x]
+                    val r = (((p shr 16) and 255) * g).toInt().coerceIn(0, 255)
+                    val gg = (((p shr 8) and 255) * g).toInt().coerceIn(0, 255)
+                    val b = ((p and 255) * g).toInt().coerceIn(0, 255)
+                    px[base + x] = (p and -0x1000000) or (r shl 16) or (gg shl 8) or b
+                }
+            }
+            bmp.setPixels(px, 0, w, 0, y, w, hh)
+            y += hh
+        }
+    }
+
     private fun sharpScore(b: Bitmap): Double {
         return try {
             com.example.thundercam20.analysis.FastGray.meanAbsLaplacian(
@@ -483,6 +562,9 @@ object ThmcNight {
             // чёрного 2.4%, у нас было 28–34 и 29–55% — тени продавлены в чёрное.
             // Мягкая гамма только в тенях (<170), света не трогаем.
             try { liftShadows(merged) } catch (_: Throwable) {}
+            // Локальный тон: тёмные зоны (шкаф слева) поднимаем сильнее светлых —
+            // так делает сток (local tone mapping), глобальной гаммой этого не достичь.
+            try { localToneLift(merged) } catch (_: Throwable) {}
             val dMerge = (System.nanoTime() - t) / 1_000_000
             mark("merge")
             // Кропы алайнмента — view на пиксели рабочих кадров: в пул их отдавать

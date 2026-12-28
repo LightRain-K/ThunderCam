@@ -80,7 +80,7 @@ object SceneAnalyzer {
         return when (scene) {
             Scene.NIGHT -> base.copy(toneStrength = 1f, contrastFactor = 1.14f, saturationFactor = 1.30f, warmth = 1f)
             Scene.DARK_INDOOR -> base.copy(toneStrength = 0.95f, contrastFactor = 1.12f, saturationFactor = 1.28f, warmth = 0.95f)
-            Scene.DAY_INDOOR -> base.copy(toneStrength = 0.85f, contrastFactor = 1.10f, saturationFactor = 1.40f, warmth = 0.9f)
+            Scene.DAY_INDOOR -> base.copy(toneStrength = 0.85f, contrastFactor = 1.10f, saturationFactor = 1.28f, warmth = 0.7f)
             Scene.DAY_OUTDOOR -> base.copy(toneStrength = 0.85f, contrastFactor = 1.12f, saturationFactor = 1.50f, warmth = 1f)
             Scene.PORTRAIT -> base.copy(toneStrength = 0.80f, contrastFactor = 1.08f, saturationFactor = 1.35f, warmth = 0.95f)
             Scene.LANDSCAPE -> base.copy(toneStrength = 0.85f, contrastFactor = 1.15f, saturationFactor = 1.55f, warmth = 1f)
