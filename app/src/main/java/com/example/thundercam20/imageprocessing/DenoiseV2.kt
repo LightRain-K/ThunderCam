@@ -139,7 +139,7 @@ object DenoiseV2 {
         val mag8 = Mat(); Core.add(ax, ay, mag8)
         ax.release(); ay.release()
         val mag = Mat(); mag8.convertTo(mag, CvType.CV_32FC1); mag8.release()
-        val sub = Mat(); Core.subtract(mag, Scalar(thr), mag)
+        val sub = Mat(); Core.subtract(mag, Scalar(thr), sub)
         mag.release()
         Core.multiply(sub, Scalar(1.0 / maxOf(thr, 1e-6)), sub)
         val e = DenoiseCommon.matSmoothstep(sub); sub.release()
@@ -152,23 +152,39 @@ object DenoiseV2 {
         return res
     }
 
-    /** smoothstep((c - m)/d) поэлементно, m — CV_32F. Возвращает новый Mat. */
+    /** smoothstep((c - m)/d) поэлементно, m — любой тип. Возвращает новый Mat CV_32F. */
     private fun sstepInv(m: Mat, c: Double, d: Double): Mat {
+        // ВАЖНО: вход часто CV_8U (yFlat8). Smoothstep по 8U — катастрофа:
+        // целочисленная арифметика даёт только 0/1, а типы потом не бьются
+        // с float-масками (multiply падал с Bad argument на устройстве).
+        val mf = Mat(); m.convertTo(mf, CvType.CV_32FC1)
         val t = Mat()
-        Core.subtract(Mat(m.size(), m.type(), Scalar(c)), m, t)
+        Core.subtract(Mat(mf.size(), mf.type(), Scalar(c)), mf, t)
+        mf.release()
         Core.multiply(t, Scalar(1.0 / d), t)
         val r = DenoiseCommon.matSmoothstep(t)
         t.release()
         return r
     }
 
-    /** out = a*(1-w) + b*w. Входы не трогаем, вес w — Mat. */
-    private fun blendToward(a: Mat, b: Mat, w: Mat): Mat {
+    /** out = a*(1-w) + b*w. Входы не трогаем, вес w — Mat. Все в типе веса. */
+    private fun blendToward(aIn: Mat, bIn: Mat, w: Mat): Mat {
+        // a/b часто CV_8U (washCr из cleanChroma), вес — CV_32F: multiply на
+        // разных типах падает Bad argument. Приводим всё к типу веса.
+        val aConv: Mat? = if (aIn.type() != w.type()) {
+            val t = Mat(); aIn.convertTo(t, w.type()); t
+        } else null
+        val bConv: Mat? = if (bIn.type() != w.type()) {
+            val t = Mat(); bIn.convertTo(t, w.type()); t
+        } else null
+        val a = aConv ?: aIn
+        val b = bConv ?: bIn
         val one = Mat(); Core.subtract(Mat(w.size(), w.type(), Scalar(1.0)), w, one)
         val t1 = Mat(); Core.multiply(a, one, t1); one.release()
         val t2 = Mat(); Core.multiply(b, w, t2)
         val r = Mat(); Core.add(t1, t2, r)
         t1.release(); t2.release()
+        aConv?.release(); bConv?.release()
         return r
     }
 
@@ -325,12 +341,15 @@ object DenoiseV2 {
         // k = max(edge-маска, маска РЕАЛЬНОГО цвета). Вторая критична: розовая
         // подсветка на белых ветках даёт большую разницу Cr/Cb — это заливка,
         // а не шум. Раньше возврат шёл только по яркостным кромкам (веточки
-        // тонкие — маска их не видит), и цвет «серел». Теперь |orig-wash| > 6
-        // сохраняет оригинальный цвет, полная сохранность к 18 уровням;
-        // мытьё остаётся только для мелких колебаний (собственно шум).
+        // тонкие — маска их не видит), и цвет «серел».
+        // ВАЖНО: маску считаем по СГЛАЖЕННОЙ ЗНАКОВОЙ разнице (blur 9x9).
+        // Попіксельний |orig-wash| на ISO 7200 превышает порог 18 везде —
+        // и возврат «спасал» весь хроматический шум (радужная рябь на тесте).
+        // Знаковая разница шума усредняется к ~0, а связная заливка остаётся.
         fun chromaReturn(wash: Mat, orig: Mat): Mat {
             val d = Mat(); Core.subtract(orig, wash, d)
-            val ad = Mat(); Core.absdiff(orig, wash, ad)
+            val db = Mat(); Imgproc.blur(d, db, Size(9.0, 9.0))
+            val ad = Mat(); Core.absdiff(db, Scalar(0.0), ad); db.release()
             Core.subtract(ad, Scalar(6.0), ad)
             Core.multiply(ad, Scalar(1.0 / 12.0), ad)
             Core.max(ad, Scalar(0.0), ad)
@@ -376,7 +395,7 @@ object DenoiseV2 {
         fun pullGray(c: Mat): Mat {
             val d = Mat(); Core.subtract(c, Scalar(128.0), d)
             val t = Mat(); Core.multiply(d, grayW, t); d.release()
-            val r = Mat(); Core.subtract(c, t, t); t.release()
+            val r = Mat(); Core.subtract(c, t, r); t.release()
             return r
         }
         val crP = pullGray(crO); crO.release()
@@ -515,8 +534,8 @@ object DenoiseV2 {
         denom2.release()
         val pen = DenoiseCommon.matSmoothstep(
             run {
-                val t = Mat(); Core.subtract(ratio2, Scalar(0.6), ratio2)
-                Core.multiply(ratio2, Scalar(1.0 / 1.4), ratio2); ratio2
+                val t = Mat(); Core.subtract(ratio2, Scalar(0.6), t); ratio2.release()
+                Core.multiply(t, Scalar(1.0 / 1.4), t); t
             }
         )
         val cBase = Mat()
@@ -539,16 +558,15 @@ object DenoiseV2 {
         val proxB = Mat(); Imgproc.blur(magY, proxB, Size(9.0, 9.0)); magY.release()
         Core.multiply(proxB, Scalar(1.0 / 60.0), proxB)
         val prox = Mat(); Core.min(proxB, Scalar(1.0), prox); proxB.release()
-        val edgeF = Mat(); Core.multiply(prox, Scalar(0.75), prox)
-        Core.add(prox, Scalar(0.25), edgeF); prox.release()
+        val edgeF = Mat(); Core.multiply(prox, Scalar(0.75), edgeF); prox.release()
+        Core.add(edgeF, Scalar(0.25), edgeF)
 
-        val wProd = Mat(); Core.multiply(amp, gate, amp)
-        amp.release(); gate.release()
-        val wProd2 = Mat(); Core.multiply(wProd, colorF, wProd)
-        wProd.release(); colorF.release()
-        val wProd3 = Mat(); Core.multiply(wProd2, edgeF, wProd2)
-        wProd2.release(); edgeF.release()
-        val wOut = Mat(); Imgproc.blur(wProd3, wOut, Size(3.0, 3.0)); wProd3.release()
+        // Произведение весов — строго in-place в amp (ранее писалось в пустые
+        // wProd*, и blur на пустом src падал в legacy).
+        Core.multiply(amp, gate, amp); gate.release()
+        Core.multiply(amp, colorF, amp); colorF.release()
+        Core.multiply(amp, edgeF, amp); edgeF.release()
+        val wOut = Mat(); Imgproc.blur(amp, wOut, Size(3.0, 3.0)); amp.release()
         // shadow_kill в глубокой тени
         val skThr = if (clean) 80.0 else 60.0
         val sk = DenoiseCommon.matSmoothstep(
@@ -652,7 +670,7 @@ object DenoiseV2 {
         val dw = Mat(); Core.multiply(d, w, dw); d.release()
         val ysw = Mat(); Core.add(ys, dw, ysw); dw.release()
         val a = Mat(); Core.multiply(yShr, Scalar(0.8), a)
-        val b = Mat(); Core.multiply(ysw, Scalar(0.2), ysw)
+        val b = Mat(); Core.multiply(ysw, Scalar(0.2), b); ysw.release()
         Core.add(a, b, out)
         a.release(); b.release(); ysw.release()
     }

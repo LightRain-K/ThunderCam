@@ -50,7 +50,27 @@ class ThmcBurst(workSide: Int) {
         }
         idxs.add(srcIdx); tms.add(tNs)
         val s = sample; val w = ew; val h = eh
-        futs.add(ThmcExec.decode.submit<Bitmap?> { ImageSaverShared.decodeOne(bytes, s, w, h) })
+        val ws = workSide
+        futs.add(ThmcExec.decode.submit<Bitmap?> {
+            val bmp = ImageSaverShared.decodeOne(bytes, s, w, h) ?: return@submit null
+            // inSampleSize — только степени двойки: на beast-туре (3072) кадр
+            // оставался полным 4080, и вся серия + шумодав считались на 12 Мп
+            // (10 секунд). Доводим точным масштабом до рабочего размера здесь,
+            // пока снимается следующий кадр.
+            val mx = maxOf(bmp.width, bmp.height)
+            if (mx > ws * 6 / 5 && mx > 0) {
+                try {
+                    val tw = (bmp.width.toFloat() * ws / mx).toInt().coerceAtLeast(16)
+                    val th = (bmp.height.toFloat() * ws / mx).toInt().coerceAtLeast(16)
+                    val scaled = Bitmap.createScaledBitmap(bmp, tw, th, true)
+                    if (scaled !== bmp) {
+                        ThmcBitmaps.release(bmp)
+                        return@submit scaled
+                    }
+                } catch (_: Throwable) {}
+            }
+            bmp
+        })
     }
 
     /** Уже готовый (декодированный) кадр серии, не забирая владение. null = ещё считается. */

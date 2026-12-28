@@ -89,7 +89,7 @@ object DenoiseCommon {
         val pd = Mat(); Core.subtract(pos, neg, pd)
         pos.release(); neg.release()
         val add = Mat(); Core.multiply(pd, Scalar(amount.toDouble()), add); pd.release()
-        val sum = Mat(); Core.add(y, add, add); add.release()
+        val sum = Mat(); Core.add(y, add, sum); add.release()
         val res = Mat()
         Core.max(sum, Scalar(0.0), res)
         Core.min(res, Scalar(255.0), res)

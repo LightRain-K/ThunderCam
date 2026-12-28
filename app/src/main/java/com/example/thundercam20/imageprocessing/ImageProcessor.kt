@@ -114,7 +114,14 @@ class ImageProcessor {
             iso in 1..320 -> measNoise >= 7.0
             else -> measNoise >= 4.5
         }
-        val noisyAssume = analysis.hasHighNoise || measNoisy ||
+        // Измеренная σ полного разрешения — главный арбитр. Старый hasHighNoise
+        // (320px, первые flat-пиксели) врёт вверх: на чистом кадре s=1.0 запускал
+        // шумодав на 1.5–7 секунд («камера висит»). Если измерили и тихо —
+        // шумодаву делать нечего, что бы ни говорил старый анализатор.
+        // НО в глубокой темноте (meanL<0.18) медиана σ доминируется клипнутым
+        // чёрным (ISO 7219, s=1.0 на закрытой линзе) — там замеру не верим.
+        val measClean = measNoise >= 0.0 && measNoise < 2.2 && meanL >= 0.18f
+        val noisyAssume = if (measClean) false else analysis.hasHighNoise || measNoisy ||
             (twilit && iso >= 640) || (iso == 0 && meanL < 0.50f && measNoise < 0)
         if (paperLike) {
             adaptiveBase = adaptiveBase.copy(
@@ -399,6 +406,9 @@ class ImageProcessor {
      * как целое, лишние стадии поверх — только через новую валидацию.
      */
     private fun denoiseV2(out: Bitmap, iso: Int, strong: Boolean, meas: Double): Pair<Bitmap, String>? {
+        // Ночной/серийный путь (processWorkBitmap) сюда приходит без apply*,
+        // где init() звали раньше: без этого available=false и V2 молча мёртв.
+        try { com.example.thundercam20.utils.OpencvManager.init() } catch (_: Throwable) {}
         if (!com.example.thundercam20.utils.OpencvManager.available) return null
         if (out.config != Bitmap.Config.ARGB_8888) return null
         return try {
