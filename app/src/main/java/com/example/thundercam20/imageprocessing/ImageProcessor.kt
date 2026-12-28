@@ -183,7 +183,7 @@ class ImageProcessor {
         if (meanL < 0.30f && !paperLike) {
             // Стек (ночь вручную) — шум уже подавлен √N, лифт допустим умеренный;
             // одиночный ночной кадр — почти без лифта, иначе «хуже стока».
-            val toneCap = if (adaptiveBase.stacked) 0.45f else 0.12f
+            val toneCap = if (adaptiveBase.stacked) 0.65f else 0.12f
             adaptiveBase = adaptiveBase.copy(
                 toneStrength = minOf(adaptiveBase.toneStrength, toneCap),
                 contrastFactor = 1f + (adaptiveBase.contrastFactor - 1f) * 0.6f,

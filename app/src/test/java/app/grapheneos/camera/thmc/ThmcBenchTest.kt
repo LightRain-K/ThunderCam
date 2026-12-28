@@ -18,7 +18,7 @@ class ThmcBenchTest {
         assertEquals(6, m.nightMax)
         assertEquals(20f, m.zoomCap)
         val x = ThmcBench.profileOf(ThmcBench.TIER_BEAST)
-        assertEquals(3072, x.nightSide)
+        assertEquals(2304, x.nightSide) // шумодав на 3072 — 10+ с, проверено на S25U
         assertEquals(3072, x.hdrSide)
         assertEquals(8, x.nightMax)
         assertEquals(100f, x.zoomCap)

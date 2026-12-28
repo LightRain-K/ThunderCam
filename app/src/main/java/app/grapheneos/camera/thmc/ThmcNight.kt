@@ -172,12 +172,15 @@ object ThmcNight {
             val expState = camera.cameraInfo.exposureState
             val origIndex = expState.exposureCompensationIndex
             val range = expState.exposureCompensationRange
-            // Недоэкспозиция −1EV порядком: морозим света и шевеленку, тени поднимет стек.
-            // СУМЕРКИ (>=0.35) не недодерживаем: там и так нормальный свет, недодержка
-            // + лифт = ровно та жалоба «шумно и грезит». Стек сам по себе давит шум.
-            val twilightish = ThmcTrackState.lastPreviewL >= 0.35f
-            val off = if (twilightish) 0
-                else ((range.upper - range.lower) * 0.2f).toInt().coerceAtLeast(1)
+            // Недоэкспозиция всего −0.3EV (−0.5EV в полной темноте): раньше было
+            // −0.8…−1.5EV от «20% диапазона», и стек выходил тёмным с убитыми
+            // тенями — жалоба «ночь хуже стока». Шаг считаем в EV, как в HDR.
+            val stepEv = try {
+                val s = expState.exposureCompensationStep
+                (s.numerator.toDouble() / s.denominator.coerceAtLeast(1).toDouble()).coerceIn(0.1, 1.0)
+            } catch (_: Throwable) { 1.0 / 3.0 }
+            val underEv = if (ThmcTrackState.lastPreviewL < 0.08f) 0.5 else 0.3
+            val off = (underEv / stepEv).toInt().coerceAtLeast(1)
             val nightIndex = (origIndex - off).coerceIn(range.lower, range.upper)
             // Профиль тира: сколько кадров и на каком разрешении тянет телефон.
             // ZSL motion metering: тряска режет число кадров (как Night Sight).
@@ -218,6 +221,35 @@ object ThmcNight {
             val nightSide = try {
                 ThmcBench.effectiveProfile(imageCapturer.mActivity, camConfig.thmc).nightSide
             } catch (_: Throwable) { NIGHT_WORK_SIDE }
+            // Настоящий бурст первым: один Camera2-запрос xN в YUV (AE/AF зафиксированы),
+            // кадры отличаются только шумом. Опорный JPEG берём заранее — для EXIF
+            // и переноса деталей 12 Мп. Любая проблема -> старая JPEG-серия ниже.
+            capturing = true
+            try {
+                val refJpeg = try { ImageSaverShared.takeOne(imageCapture, quality) } catch (_: Throwable) { null }
+                if (refJpeg != null && !cancelled.get()) {
+                    progress(imageCapturer, "Ночь: бурст ${plan.frames} кадров")
+                    val yuv = ThmcYuvBurst.capture(
+                        imageCapturer.mActivity, camConfig, camera,
+                        plan.frames, nightSide, cancelled
+                    )
+                    if (yuv != null && yuv.bmps.size >= 2 && !cancelled.get()) {
+                        processDecoded(
+                            imageCapturer, camera, yuv.bmps, yuv.timesNs,
+                            List(yuv.bmps.size) { 0 }, 1, listOf(refJpeg),
+                            quality, seq, seriesStart
+                        )
+                        finish(imageCapturer, restore)
+                        return
+                    }
+                    Log.i(TAG, "yuv burst unavailable, jpeg series fallback")
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "yuv burst failed, jpeg series fallback", t)
+            }
+            capturing = true
+            // После YUV-пробы CameraX мог перепривязаться: берём актуальный юзкейс.
+            val imageCaptureNow = try { camConfig.imageCapture ?: imageCapture } catch (_: Throwable) { imageCapture }
             // Декод «на лету»: кадр расшифровывается, пока HAL снимает следующий.
             val burst = ThmcBurst(nightSide)
             val collected = mutableListOf<ByteArray>()
@@ -245,7 +277,7 @@ object ThmcNight {
                 try { ThmcGyro.awaitCalm(70) } catch (_: Throwable) {}
                 try {
                     val tFrame = SystemClock.elapsedRealtimeNanos()
-                    val bytes = ImageSaverShared.takeOne(imageCapture, quality)
+                    val bytes = ImageSaverShared.takeOne(imageCaptureNow, quality)
                         ?: throw Exception("frame null")
                     collected.add(bytes)
                     burst.submit(collected.size - 1, bytes, tFrame)
@@ -291,6 +323,27 @@ object ThmcNight {
         seq: Long,
         seriesStart: Long = 0L,
     ) {
+        val dec = burst.awaitAll()
+        processDecoded(imageCapturer, camera, dec.bmps, dec.times, dec.srcIdx, dec.sample, frames, quality, seq, seriesStart)
+    }
+
+    /**
+     * Общий остаток ночной серии на уже декодированных кадрах (JPEG или YUV-бурст).
+     * frames/srcIdx нужны только для EXIF-источника и переноса деталей:
+     * для YUV-бурста frames = [опорный JPEG], srcIdx = все нули.
+     */
+    private fun processDecoded(
+        imageCapturer: ImageCapturer,
+        camera: Camera,
+        bmpsIn: MutableList<Bitmap>,
+        bmpTimesNsIn: List<Long>,
+        srcIdxIn: List<Int>,
+        sample: Int,
+        frames: List<ByteArray>,
+        quality: Int,
+        seq: Long,
+        seriesStart: Long = 0L,
+    ) {
         val camConfig = imageCapturer.camConfig
         val t0 = System.nanoTime()
         // Для тостов: полное время серии (AF/EC/съёмка/обработка), а не только обработка.
@@ -298,14 +351,11 @@ object ThmcNight {
         fun mark(m: String) {
             try { Log.i(TAG, "night stage $m ${(System.nanoTime() - t0) / 1_000_000}ms") } catch (_: Throwable) {}
         }
-        // Декод «на лету»: к этому моменту почти всё уже готово (шло во время
-        // съёмки следующих кадров). Раньше здесь тратилось 0.3–0.8с.
-        val dec = burst.awaitAll()
-        val bmps = dec.bmps
-        val bmpTimesNs = dec.times
-        val srcIdx = dec.srcIdx
+        val bmps = bmpsIn
+        val bmpTimesNs = bmpTimesNsIn
+        val srcIdx = srcIdxIn
         if (bmps.size < 2) throw Exception("decode short")
-        mark("decode x${bmps.size} s=${dec.sample}")
+        mark("decode x${bmps.size} s=$sample")
         val workW = bmps[0].width; val workH = bmps[0].height
         // Страховка от протухшего триггера: первый кадр светлый — серия не нужна.
         // Одиночный с P0 быстрее и чище, чем стек из светлых (тот ещё и пересвечивает).

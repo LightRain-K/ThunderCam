@@ -38,8 +38,9 @@ object ThmcBench {
 
     fun profileOf(tier: String): Profile = when (tier) {
         // Нативному мержу FloatArray-аккумуляторы больше не нужны (попиксельно, пик O(N)),
-        // поэтому зверю можно дать 3072 без 280МБ транзиента. Бюджетник — 1792, середина — 2304.
-        TIER_BEAST -> Profile(TIER_BEAST, 3072, 3072, 8, 9, 100f)
+        // но шумодав на 3072 занимал 10+ секунд: ночь зверя — 2304 (проверено на S25U),
+        // HDR можно выше. Бюджетник — 1792, середина — 2304.
+        TIER_BEAST -> Profile(TIER_BEAST, 2304, 3072, 8, 9, 100f)
         TIER_MID -> Profile(TIER_MID, 2304, 2304, 6, 9, 20f)
         else -> Profile(TIER_BUDGET, 1792, 1792, 5, 4, 10f)
     }
