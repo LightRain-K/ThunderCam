@@ -221,10 +221,16 @@ object ThmcYuvBurst {
                 set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
             }.build()
             val mLatch = CountDownLatch(1)
+            var meterExpNs = 0L
+            var meterIso = 0
             session.capture(meter, object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     s: CameraCaptureSession, req: CaptureRequest, res: TotalCaptureResult,
                 ) {
+                    try {
+                        meterExpNs = res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                        meterIso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                    } catch (_: Throwable) {}
                     mLatch.countDown()
                 }
             }, bg)
@@ -232,14 +238,39 @@ object ThmcYuvBurst {
             try { images.poll(300, TimeUnit.MILLISECONDS)?.close() } catch (_: Throwable) {}
             imgTimes.poll(50, TimeUnit.MILLISECONDS)
 
+            // Ручная экспозиция под цель 240мс: сток на S25U ночью даёт
+            // 0.12с @ ISO3200 одним кадром + HAL-фьюжн нескольких; у нас
+            // замер AE (39мс@5715) сохраняет ту же яркость метра, но тени
+            // остаются на ~1EV темнее стока. ISO капим на 3200 (меньше шума),
+            // недобор добрасываем временем (до 400мс).
+            var manualExpNs = 0L
+            var manualIso = 0
+            if (meterExpNs > 0L && meterIso > 0) {
+                val targetNs = 240_000_000L
+                val needIso = meterIso.toDouble() * meterExpNs.toDouble() / targetNs.toDouble()
+                manualIso = needIso.toInt().coerceIn(100, 3200)
+                manualExpNs = if (needIso > 3200.0) {
+                    (meterIso.toDouble() * meterExpNs.toDouble() / 3200.0)
+                        .toLong().coerceIn(targetNs, 400_000_000L)
+                } else targetNs
+                Log.i(TAG, "manual exp=${manualExpNs / 1_000_000}ms iso=$manualIso (meter ${meterExpNs / 1_000_000}ms@$meterIso)")
+            }
+
             // Серия одинаковых запросов (captureBurst).
             val idle = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 addTarget(reader.surface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
-                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                set(CaptureRequest.CONTROL_AE_LOCK, true)
-                set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                if (manualExpNs > 0L && manualIso > 0) {
+                    set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF)
+                    set(CaptureRequest.SENSOR_EXPOSURE_TIME, manualExpNs)
+                    set(CaptureRequest.SENSOR_SENSITIVITY, manualIso)
+                    set(CaptureRequest.SENSOR_FRAME_DURATION, manualExpNs)
+                } else {
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                    set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                }
             }
             val requests = ArrayList<CaptureRequest>(count)
             repeat(count) {

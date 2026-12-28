@@ -224,14 +224,18 @@ class ImageProcessor {
             } else out
             if (src != null) {
                 val (r, tg) = if (isStrong) {
-                    denoiseStrong(src, isoBand, adaptiveBase.globalUnify, iso, measNoise)
+                    // Стек уже усреднил шум (√N): сильный V2 там только убивает
+                    // тени (shadow-kill) — для stacked идём лёгким путём даже
+                    // при формально «сильной» потребности.
+                    if (adaptiveBase.stacked) denoiseLight(src, iso, measNoise)
+                    else denoiseStrong(src, isoBand, adaptiveBase.globalUnify, iso, measNoise)
                 } else {
                     denoiseLight(src, iso, measNoise)
                 }
                 out = r
                 ownedTemp = if (r !== bitmap) r else null
                 recipe = if (isStrong) "pre-strong-$tg" else "pre-$tg"
-                preStrong = isStrong
+                preStrong = isStrong && !adaptiveBase.stacked
                 tm.mark("denoise")
             }
         }

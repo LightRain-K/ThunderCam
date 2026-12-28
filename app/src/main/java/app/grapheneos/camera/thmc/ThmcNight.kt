@@ -302,6 +302,41 @@ object ThmcNight {
         }
     }
 
+    /**
+     * Подъём теней гаммой (только v<170, света не тронуты). In-place, полосами.
+     * Чёрный (0) остаётся чёрным — шумового пола не поднимаем.
+     */
+    private fun liftShadows(bmp: Bitmap) {
+        if (!bmp.isMutable) return
+        val w = bmp.width; val h = bmp.height
+        // Таблица 256: применена ко всем каналам (gamma 0.62 в тенях).
+        val lut = IntArray(256) { v ->
+            if (v >= 170) v else {
+                val t = v / 255.0
+                val lifted = 255.0 * Math.pow(t, 0.62)
+                val m0 = (170.0 - v) / 170.0
+                val m = m0 * m0 * (3.0 - 2.0 * m0)
+                (v * (1.0 - m) + lifted * m).toInt().coerceIn(0, 255)
+            }
+        }
+        val band = 256
+        val px = IntArray(w * band)
+        var y = 0
+        while (y < h) {
+            val hh = minOf(band, h - y)
+            bmp.getPixels(px, 0, w, 0, y, w, hh)
+            for (i in 0 until w * hh) {
+                val p = px[i]
+                px[i] = (p and -0x1000000) or
+                    (lut[(p shr 16) and 255] shl 16) or
+                    (lut[(p shr 8) and 255] shl 8) or
+                    lut[p and 255]
+            }
+            bmp.setPixels(px, 0, w, 0, y, w, hh)
+            y += hh
+        }
+    }
+
     private fun sharpScore(b: Bitmap): Double {
         return try {
             com.example.thundercam20.analysis.FastGray.meanAbsLaplacian(
@@ -444,6 +479,10 @@ object ThmcNight {
             val isoNight = try { ThmcP0.readIso(frames[frames.size / 2]) } catch (_: Throwable) { 0 }
             val noiseNight = if (isoNight > 0) ThmcMerge.noiseForIso(isoNight).coerceAtLeast(8f) else 12f
             val merged = ThmcMerge.mergeWiener(aligned, baseIdx, noise = noiseNight, rejectThr = 28)
+            // Подъём теней стека: сток на той же сцене даёт meanL~62 и клиппинг
+            // чёрного 2.4%, у нас было 28–34 и 29–55% — тени продавлены в чёрное.
+            // Мягкая гамма только в тенях (<170), света не трогаем.
+            try { liftShadows(merged) } catch (_: Throwable) {}
             val dMerge = (System.nanoTime() - t) / 1_000_000
             mark("merge")
             // Кропы алайнмента — view на пиксели рабочих кадров: в пул их отдавать
@@ -520,9 +559,10 @@ object ThmcNight {
             cc.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT
         } catch (_: Throwable) { false }
         val params = ThmcP0.Params(
-            // Ночь: тон ×0.85 (был ×0.65 — «сила слабовата»). Стек поднял тени
-            // усреднением; лифт только добивает, фонари защищает highlightPull.
-            tone = (cc.thmcTone * 0.85f).toInt(),
+            // Ночь: тон ×1.5 (был ×0.85 — стек выходил заметно темнее стока:
+            // замер на S25U meanL 34 против стоковых 62, клиппинг чёрного 29%).
+            // Шум уже подавлен слиянием, лифт теней безопасен; света держит highlightPull.
+            tone = (cc.thmcTone * 1.5f).toInt(),
             contrast = cc.thmcContrast, sat = cc.thmcSat,
             warmth = cc.thmcWarmth,
             denoise = 100,
